@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { WorkflowAgent, WorkflowSpec } from "./types.js";
-import { resolveOpenClawStateDir, resolveWorkflowWorkspaceRoot } from "./paths.js";
+import {
+  resolveOpenClawStateDir,
+  resolveWorkflowWorkspaceRoot,
+} from "./paths.js";
 import { writeWorkflowFile } from "./workspace-files.js";
 
 export type ProvisionedAgent = {
@@ -25,6 +28,30 @@ async function ensureDir(dir: string): Promise<void> {
   await fs.mkdir(dir, { recursive: true });
 }
 
+/**
+ * Validates that a relative path does not contain directory traversal attempts.
+ * Rejects paths containing '..' components that could escape the base directory.
+ * @param relativePath - The relative path to validate
+ * @param agentId - The agent ID for error messages
+ * @throws Error if the path contains directory traversal attempts
+ */
+function validateRelativePath(relativePath: string, agentId: string): void {
+  // Normalize the path to resolve any . or redundant separators
+  const normalized = path.normalize(relativePath);
+
+  // Check for directory traversal attempts
+  if (
+    normalized.includes("..") ||
+    normalized.startsWith("/") ||
+    normalized.startsWith("\\")
+  ) {
+    throw new Error(
+      `Invalid relativePath for agent "${agentId}": path traversal detected in "${relativePath}". ` +
+        `Paths must not contain '..' components or start with path separators.`,
+    );
+  }
+}
+
 function resolveWorkspaceDir(params: {
   workflowId: string;
   agent: WorkflowAgent;
@@ -45,6 +72,7 @@ export async function provisionAgents(params: {
   await ensureDir(workflowRoot);
 
   const results: ProvisionedAgent[] = [];
+
   for (const agent of params.workflow.agents) {
     const workspaceDir = resolveWorkspaceDir({
       workflowId: params.workflow.id,
@@ -52,9 +80,13 @@ export async function provisionAgents(params: {
     });
     await ensureDir(workspaceDir);
 
-    for (const [fileName, relativePath] of Object.entries(agent.workspace.files)) {
+    for (const [fileName, relativePath] of Object.entries(
+      agent.workspace.files,
+    )) {
+      // Validate relativePath to prevent directory traversal attacks
+      validateRelativePath(relativePath, agent.id);
+
       // Try the installed workflow dir first, then fall back to the bundled source
-      // (handles relative paths like ../../agents/shared/ that escape the workflow dir)
       let source = path.resolve(params.workflowDir, relativePath);
       try {
         await fs.access(source);
@@ -64,12 +96,17 @@ export async function provisionAgents(params: {
           try {
             await fs.access(source);
           } catch {
-            throw new Error(`Missing bootstrap file for agent "${agent.id}": ${relativePath}`);
+            throw new Error(
+              `Missing bootstrap file for agent "${agent.id}": ${relativePath}`,
+            );
           }
         } else {
-          throw new Error(`Missing bootstrap file for agent "${agent.id}": ${relativePath}`);
+          throw new Error(
+            `Missing bootstrap file for agent "${agent.id}": ${relativePath}`,
+          );
         }
       }
+
       const destination = path.join(workspaceDir, fileName);
       await writeWorkflowFile({ destination, source, overwrite });
     }
@@ -98,20 +135,29 @@ export async function provisionAgents(params: {
   return results;
 }
 
-async function installWorkflowSkill(workflow: WorkflowSpec, workflowDir: string) {
+async function installWorkflowSkill(
+  workflow: WorkflowSpec,
+  workflowDir: string,
+) {
   const skillSource = path.join(workflowDir, "skills", "antfarm-workflows");
   try {
     await fs.access(skillSource);
   } catch {
     return;
   }
+
   for (const agent of workflow.agents) {
     if (!agent.workspace.skills?.includes("antfarm-workflows")) {
       continue;
     }
-    const workspaceDir = resolveWorkspaceDir({ workflowId: workflow.id, agent });
+
+    const workspaceDir = resolveWorkspaceDir({
+      workflowId: workflow.id,
+      agent,
+    });
     const targetDir = path.join(workspaceDir, "skills");
     await ensureDir(targetDir);
+
     const destination = path.join(targetDir, "antfarm-workflows");
     await fs.rm(destination, { recursive: true, force: true });
     await fs.cp(skillSource, destination, { recursive: true });
