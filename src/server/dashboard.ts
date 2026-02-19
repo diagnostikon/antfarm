@@ -56,8 +56,85 @@ function getRunById(id: string): (RunInfo & { steps: StepInfo[] }) | null {
   return { ...run, steps };
 }
 
+/**
+ * Parses the CORS_ORIGINS environment variable into an array of allowed origins.
+ * Supports comma-separated list of origins.
+ * Returns an empty array if CORS_ORIGINS is not set or is empty.
+ */
+function getAllowedOrigins(): string[] {
+  const corsOrigins = process.env.CORS_ORIGINS;
+  if (!corsOrigins || corsOrigins.trim() === "") {
+    return [];
+  }
+  return corsOrigins
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+}
+
+/**
+ * Checks if a request origin is allowed based on CORS_ORIGINS configuration.
+ * @param origin - The origin header from the request
+ * @returns true if the origin is allowed, false otherwise
+ */
+function isOriginAllowed(origin: string | null | undefined): boolean {
+  if (!origin) {
+    return false;
+  }
+
+  const allowedOrigins = getAllowedOrigins();
+  if (allowedOrigins.length === 0) {
+    // If no CORS_ORIGINS is configured, allow all origins (development mode)
+    return true;
+  }
+
+  // Check if the origin is in the allowed list
+  return allowedOrigins.includes(origin);
+}
+
 function json(res: http.ServerResponse, data: unknown, status = 200) {
-  res.writeHead(status, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+  // Get the Origin header from the request
+  const origin = res.req?.headers.origin;
+  
+  // Prepare base headers
+  const headers: http.OutgoingHttpHeaders = {
+    "Content-Type": "application/json",
+  };
+
+  // Handle preflight OPTIONS requests
+  if (res.req?.method === "OPTIONS") {
+    // Get preflight headers
+    const requestMethod = res.req.headers["access-control-request-method"];
+    const requestHeaders = res.req.headers["access-control-request-headers"];
+    
+    // Check if the origin is allowed for preflight
+    if (isOriginAllowed(origin)) {
+      headers["Access-Control-Allow-Origin"] = origin;
+      headers["Vary"] = "Origin";
+      headers["Access-Control-Allow-Methods"] = "GET,HEAD,PUT,PATCH,POST,DELETE";
+      headers["Access-Control-Allow-Headers"] = requestHeaders || "*";
+      headers["Access-Control-Max-Age"] = "86400";
+      headers["Access-Control-Allow-Credentials"] = "true";
+      
+      // For preflight, return 204 No Content
+      res.writeHead(204, headers);
+      res.end();
+      return;
+    } else {
+      // For unauthorized preflight, return 403 Forbidden
+      res.writeHead(403, headers);
+      res.end(JSON.stringify({ error: "CORS preflight failed" }));
+      return;
+    }
+  }
+
+  // Add CORS headers only if the origin is allowed (for non-OPTIONS requests)
+  if (isOriginAllowed(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Vary"] = "Origin";
+  }
+
+  res.writeHead(status, headers);
   res.end(JSON.stringify(data));
 }
 
@@ -121,7 +198,22 @@ export function startDashboard(port = 3333): http.Server {
       const srcFontPath = path.resolve(__dirname, "..", "..", "src", "..", "assets", "fonts", fontName);
       const resolvedFont = fs.existsSync(fontPath) ? fontPath : srcFontPath;
       if (fs.existsSync(resolvedFont)) {
-        res.writeHead(200, { "Content-Type": "font/woff2", "Cache-Control": "public, max-age=31536000", "Access-Control-Allow-Origin": "*" });
+        // Get the Origin header from the request
+        const origin = res.req?.headers.origin;
+        
+        // Prepare base headers
+        const headers: http.OutgoingHttpHeaders = {
+          "Content-Type": "font/woff2", 
+          "Cache-Control": "public, max-age=31536000"
+        };
+
+        // Add CORS headers only if the origin is allowed
+        if (isOriginAllowed(origin)) {
+          headers["Access-Control-Allow-Origin"] = origin;
+          headers["Vary"] = "Origin";
+        }
+
+        res.writeHead(200, headers);
         return res.end(fs.readFileSync(resolvedFont));
       }
     }
@@ -132,7 +224,22 @@ export function startDashboard(port = 3333): http.Server {
       const srcLogoPath = path.resolve(__dirname, "..", "..", "src", "..", "assets", "logo.jpeg");
       const resolvedLogo = fs.existsSync(logoPath) ? logoPath : srcLogoPath;
       if (fs.existsSync(resolvedLogo)) {
-        res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400" });
+        // Get the Origin header from the request
+        const origin = res.req?.headers.origin;
+        
+        // Prepare base headers
+        const headers: http.OutgoingHttpHeaders = {
+          "Content-Type": "image/jpeg", 
+          "Cache-Control": "public, max-age=86400"
+        };
+
+        // Add CORS headers only if the origin is allowed
+        if (isOriginAllowed(origin)) {
+          headers["Access-Control-Allow-Origin"] = origin;
+          headers["Vary"] = "Origin";
+        }
+
+        res.writeHead(200, headers);
         return res.end(fs.readFileSync(resolvedLogo));
       }
     }
