@@ -14,10 +14,40 @@ export function resolveBundledWorkflowDir(workflowId: string): string {
   return path.join(resolveBundledWorkflowsDir(), workflowId);
 }
 
+/**
+ * Validates that a path is safe for use as a state directory.
+ * Rejects relative paths and paths containing path traversal sequences.
+ * @param dirPath - The path to validate
+ * @returns true if the path is safe, false otherwise
+ */
+function isSafeStateDirPath(dirPath: string): boolean {
+  // Reject empty paths
+  if (!dirPath || dirPath.trim() === "") {
+    return false;
+  }
+
+  // Normalize the path to resolve any . or .. sequences
+  const normalized = path.normalize(dirPath);
+
+  // Reject paths that escape via ..
+  if (normalized.includes("..")) {
+    return false;
+  }
+
+  // Reject relative paths - require absolute paths
+  // On Unix, absolute paths start with /
+  // On Windows, absolute paths start with \\ (UNC) or X:\ (drive letter)
+  if (!path.isAbsolute(normalized)) {
+    return false;
+  }
+
+  return true;
+}
+
 export function resolveOpenClawStateDir(): string {
   const env = process.env.OPENCLAW_STATE_DIR?.trim();
-  if (env) {
-    return env;
+  if (env && isSafeStateDirPath(env)) {
+    return path.normalize(env);
   }
   return path.join(os.homedir(), ".openclaw");
 }

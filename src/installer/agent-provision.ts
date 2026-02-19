@@ -4,6 +4,48 @@ import type { WorkflowAgent, WorkflowSpec } from "./types.js";
 import { resolveOpenClawStateDir, resolveWorkflowWorkspaceRoot } from "./paths.js";
 import { writeWorkflowFile } from "./workspace-files.js";
 
+/**
+ * Validates a relative path by normalizing it and checking for traversal attempts.
+ * Rejects paths containing '..', absolute paths (starting with '/' or '\'),
+ * and paths that attempt to escape the intended directory.
+ * @param relativePath - The path to validate
+ * @returns The normalized relative path if valid
+ * @throws Error if path traversal is detected
+ */
+export function validateRelativePath(relativePath: string): string {
+  // Reject empty/null paths
+  if (!relativePath || relativePath.trim() === "") {
+    throw new Error(`path traversal detected: empty path not allowed`);
+  }
+
+  // Check for absolute paths (Unix /, Windows \, and drive letter paths C:\)
+  if (relativePath.startsWith("/") || relativePath.startsWith("\\")) {
+    throw new Error(`path traversal detected: absolute paths not allowed (${relativePath})`);
+  }
+  // Reject Windows-style absolute paths (C:\, D:\, etc.)
+  if (/^[a-zA-Z]:[\\\/]/.test(relativePath)) {
+    throw new Error(`path traversal detected: absolute paths not allowed (${relativePath})`);
+  }
+
+  // Normalize the path to resolve any . or .. sequences
+  const normalized = path.normalize(relativePath);
+
+  // After normalization, check if the path tries to escape upward
+  // A normalized path that starts with '..' means it would escape the base directory
+  if (normalized.startsWith("..")) {
+    throw new Error(`path traversal detected: path escapes base directory (${relativePath})`);
+  }
+
+  // Split normalized path and check for ".." segments
+  // This catches remaining .. segments after normalization
+  const parts = normalized.split(/[/\\]/);
+  if (parts.includes("..")) {
+    throw new Error(`path traversal detected: invalid path sequence (${relativePath})`);
+  }
+
+  return normalized;
+}
+
 export type ProvisionedAgent = {
   id: string;
   name?: string;
@@ -54,16 +96,22 @@ export async function provisionAgents(params: {
     await ensureDir(workspaceDir);
 
     for (const [fileName, relativePath] of Object.entries(agent.workspace.files)) {
+      // Validate the relative path to prevent directory traversal attacks
+      const safeRelativePath = validateRelativePath(relativePath);
+
       // Try the installed workflow dir first, then fall back to the bundled source
-      // (handles relative paths like ../../agents/shared/ that escape the workflow dir)
-      let source = path.resolve(params.workflowDir, relativePath);
+      const source = path.resolve(params.workflowDir, safeRelativePath);
       try {
         await fs.access(source);
       } catch {
         if (params.bundledSourceDir) {
-          source = path.resolve(params.bundledSourceDir, relativePath);
+          const bundledSource = path.resolve(params.bundledSourceDir, safeRelativePath);
           try {
-            await fs.access(source);
+            await fs.access(bundledSource);
+            // Use bundled source if found
+            const destination = path.join(workspaceDir, fileName);
+            await writeWorkflowFile({ destination, source: bundledSource, overwrite });
+            continue;
           } catch {
             throw new Error(`Missing bootstrap file for agent "${agent.id}": ${relativePath}`);
           }
